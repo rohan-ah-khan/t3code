@@ -154,6 +154,7 @@ import {
   LiveWorkEntryTimelineRow,
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
+import { ChangedFilesTimelineRow } from "./ChangedFilesTimelineRow";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
@@ -323,6 +324,8 @@ interface MessagesTimelineProps {
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
   announceTurnStatus?: boolean;
   onOpenToolDiff?: (target: ToolCallDiffTarget) => void;
+  /** Absent where the diff panel shows another thread's turns, as in a side chat. */
+  onOpenTurnDiff?: ((runId: RunId, filePath?: string) => void) | undefined;
   subagentRequests?: TimelineRowSharedState["subagentRequests"];
   onOpenThread: (
     threadId: OrchestrationV2TurnItem["threadId"],
@@ -467,6 +470,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   displayThreadKey,
   announceTurnStatus = true,
   onOpenToolDiff,
+  onOpenTurnDiff,
   onOpenThread,
   subagentRequests,
   renderHtmlRender,
@@ -1519,6 +1523,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onFileDownload,
     openPullRequest,
     onOpenToolDiff,
+    onOpenTurnDiff,
     onOpenThread,
     subagentRequests,
     renderHtmlRender,
@@ -2217,6 +2222,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
+      {row.kind === "changed-files" ? <ChangedFilesTimelineRow row={row} /> : null}
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
       {row.kind === "home-widget" ? <HomeWidgetTimelineRow /> : null}
       {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}

@@ -1,3 +1,4 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { useMessages, msg } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -346,6 +347,12 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   });
+  const onOpenTurnDiffStable = useStableCallback((runId: RunId, filePath?: string) => {
+    if (!isServerThread || !activeThreadRef) return;
+    useDiffPanelStore.getState().selectTurn(activeThreadRef, runId, filePath);
+    useRightPanelStore.getState().open(activeThreadRef, "diff");
+    onDiffPanelOpen?.();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the preview action bus to toggle the preview panel
   useEffect(
     () =>
@@ -383,6 +390,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     keepFileSurfaceStable,
     moveRightPanelSurfacesStable,
     onOpenToolDiffStable,
+    onOpenTurnDiffStable,
     onToggleDiffStable,
     openChangesFromThreadPanelStable,
     openFileSurfaceStable,

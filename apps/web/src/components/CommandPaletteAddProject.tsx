@@ -3,8 +3,9 @@ import {
   type NewProjectPublishTarget,
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
-import { FolderGit2Icon, LinkIcon } from "lucide-react";
+import { FolderGit2Icon, FolderPlusIcon, LinkIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { T, useGT } from "gt-react";
 
@@ -151,6 +152,39 @@ export function NewProjectSummary(props: {
                 : environment === null
                   ? gt`Goes in ${{ root: String(props.projectsRoot) }}`
                   : gt`Goes in ${{ root: String(props.projectsRoot) }} on ${{ environment }}`}
+            </span>
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Where the "New directory…" step will start its thread. `path` is null until a name is typed. */
+export function NewDirectorySummary(props: {
+  readonly path: string | null;
+  readonly root: string;
+  readonly environmentLabel: string | null;
+}) {
+  const gt = useGT();
+  const title = props.path === null ? gt`New directory…` : inferProjectTitleFromPath(props.path);
+  return (
+    <div className="p-2 pb-0">
+      <div className="flex min-h-8 items-center rounded-sm px-2 py-1.5">
+        <PickerRowContent
+          variant="palette"
+          icon={<FolderPlusIcon className={ITEM_ICON_CLASS} />}
+          title={
+            <span className="truncate" dir={textDirection(title)}>
+              {title}
+            </span>
+          }
+          description={
+            <span className="truncate text-muted-foreground/85 text-xs">
+              {props.environmentLabel === null ? null : `${props.environmentLabel} · `}
+              {props.path === null
+                ? gt`Goes in ${{ root: props.root }}`
+                : gt`Starts a thread in ${{ path: props.path }}, creating it if needed`}
             </span>
           }
         />

@@ -16,6 +16,7 @@ import {
   createSubagentWakeMatcher,
   waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
+import { turnHasChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
@@ -752,6 +753,15 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       htmlRender: HtmlRenderReference;
+    }
+  | {
+      kind: "changed-files";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      summary: TurnDiffSummary | undefined;
+      /** The run's completed file edits, oldest first. */
+      edits: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
     }
   | {
       kind: "sent-message";
@@ -1726,6 +1736,87 @@ function attachTrailingToolGroupsToAssistant(
     }
   }
   return result;
+}
+
+/** The run a row belongs to: null for none, undefined when the row above decides. */
+function timelineRowRunId(row: MessagesTimelineRow): RunId | null | undefined {
+  switch (row.kind) {
+    case "message":
+    case "assistant-meta":
+      return row.message.runId ?? null;
+    case "event":
+      return row.projectedItem.item.runId ?? undefined;
+    case "work":
+      return row.groupedEntries[0]?.runId ?? undefined;
+    case "work-toggle":
+      return row.runId ?? undefined;
+    case "turn-fold":
+      // A steer segment's fold has a made-up run id.
+      return row.runId.includes(":steer:") ? undefined : row.runId;
+    case "attempt-fold":
+      return row.runId;
+    case "work-live":
+    case "working":
+    case "thinking":
+      return null;
+    default:
+      return undefined;
+  }
+}
+
+/** Ends each settled run that changed files with a card listing them. */
+function insertChangedFilesRows(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  summaries: ReadonlyArray<TurnDiffSummary>,
+  runIsActive: (runId: RunId) => boolean,
+): ReadonlyArray<MessagesTimelineRow> {
+  const editsByRun = new Map<RunId, OrchestrationV2ProjectedTurnItem[]>();
+  for (const entry of timelineEntries) {
+    const projectedItem = entry.kind === "work" ? entry.entry.projectedItem : undefined;
+    const item = projectedItem?.item;
+    if (!projectedItem || item?.type !== "file_change") continue;
+    if (item.runId === null || item.status !== "completed") continue;
+    const edits = editsByRun.get(item.runId);
+    if (edits) edits.push(projectedItem);
+    else editsByRun.set(item.runId, [projectedItem]);
+  }
+  const summaryByRun = new Map(
+    summaries.flatMap((summary) => (turnHasChanges(summary) ? [[summary.runId, summary]] : [])),
+  );
+  if (editsByRun.size === 0 && summaryByRun.size === 0) return rows;
+
+  const lastRowIndexByRun = new Map<RunId, number>();
+  let currentRunId: RunId | null = null;
+  for (const [index, row] of rows.entries()) {
+    const rowRunId = timelineRowRunId(row);
+    const runId: RunId | null = rowRunId === undefined ? currentRunId : rowRunId;
+    // A late row of an earlier run must not pull its card below a newer turn.
+    if (runId !== null && runId !== currentRunId && lastRowIndexByRun.has(runId)) continue;
+    currentRunId = runId;
+    if (runId !== null) lastRowIndexByRun.set(runId, index);
+  }
+  const runIdByLastRowIndex = new Map(
+    [...lastRowIndexByRun].map(([runId, index]) => [index, runId]),
+  );
+  return rows.flatMap((row, index) => {
+    const runId = runIdByLastRowIndex.get(index);
+    if (runId === undefined || runIsActive(runId)) return [row];
+    const summary = summaryByRun.get(runId);
+    const edits = editsByRun.get(runId) ?? [];
+    if (summary === undefined && edits.length === 0) return [row];
+    return [
+      row,
+      {
+        kind: "changed-files",
+        id: `changed-files:${runId}`,
+        createdAt: row.createdAt ?? "",
+        runId,
+        summary,
+        edits,
+      },
+    ];
+  });
 }
 
 // Hide delegation rows only when task ids identify durable child cards; prompts can repeat.
@@ -3003,8 +3094,13 @@ export function deriveMessagesTimelineRows(
       revertTurnCount: revertTurnCountByUserMessageId.get(steer.message.id),
     });
   }
-  const result = attachTrailingToolGroupsToAssistant(
-    attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
+  const result = insertChangedFilesRows(
+    attachTrailingToolGroupsToAssistant(
+      attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
+    ),
+    input.timelineEntries,
+    input.turnDiffSummaries,
+    (runId) => runId === unsettledRunId || runIdIsActiveResponse(runId),
   );
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
@@ -3444,6 +3540,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;
       return a.createdAt === bh.createdAt && htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender);
+    }
+
+    case "changed-files": {
+      const bc = b as typeof a;
+      return shallow(a.summary, bc.summary) && shallow(a.edits, bc.edits);
     }
 
     case "sent-message": {

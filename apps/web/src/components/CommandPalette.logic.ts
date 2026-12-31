@@ -26,6 +26,7 @@ import {
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   buildAddProjectRemoteSourceReadiness,
+  getCloneDestinationPath,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
@@ -40,6 +41,10 @@ import type {
   SourceControlDiscoveryResult,
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts/sourceControl";
+import {
+  isFilesystemBrowseQuery,
+  isUnsupportedWindowsProjectPath,
+} from "@t3tools/client-runtime/state/projects";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
 import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
@@ -925,6 +930,29 @@ export function getCommandPaletteInputPlaceholder(
     case "submenu-browse":
       return resolve(msg("Enter path (e.g. ~/projects/my-app)"));
   }
+}
+
+/**
+ * The folder a "New directory…" entry names: a path as typed, or a bare name under `root`.
+ * `~/` is expanded because projects are stored, and matched, by absolute path.
+ */
+export function getNewDirectoryPath(input: {
+  readonly typed: string;
+  readonly root: string;
+  readonly homeDirectory: string | undefined;
+  readonly platform: string;
+}): string | null {
+  const typed = input.typed.trim();
+  // On their own these name a folder that already exists, or a literal `~` folder.
+  if (["", "~", ".", ".."].includes(typed)) return null;
+  const path =
+    isFilesystemBrowseQuery(typed, input.platform) ||
+    isUnsupportedWindowsProjectPath(typed, input.platform)
+      ? typed
+      : getCloneDestinationPath(input.root, typed);
+  return path.startsWith("~/") && input.homeDirectory
+    ? getCloneDestinationPath(input.homeDirectory, path.slice(2))
+    : path;
 }
 
 export function getEnvironmentBrowsePlatform(os: string | null | undefined): string {

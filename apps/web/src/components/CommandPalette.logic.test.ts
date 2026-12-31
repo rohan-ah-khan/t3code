@@ -7,6 +7,7 @@ import {
   buildProjectActionItems,
   buildThreadActionItems,
   filterCommandPaletteGroups,
+  getNewDirectoryPath,
   reduceCommandPaletteUiState,
   resolveAddProjectEntry,
   createCommandPaletteSearchState,
@@ -46,6 +47,22 @@ describe("resolveAddProjectEntry", () => {
     expect(resolveAddProjectEntry([{ environmentId: local }], null)).toEqual({
       kind: "choose-environment",
     });
+  });
+});
+
+describe("getNewDirectoryPath", () => {
+  const input = { root: "~/work/", homeDirectory: "/Users/me", platform: "MacIntel" };
+
+  it.each([
+    ["my-dir", "/Users/me/work/my-dir"],
+    ["  my dir ", "/Users/me/work/my dir"],
+    ["~/Desktop/my-dir", "/Users/me/Desktop/my-dir"],
+    ["/data/my-dir", "/data/my-dir"],
+    ["", null],
+    ["~", null],
+    ["..", null],
+  ])("resolves %j to %j", (typed, path) => {
+    expect(getNewDirectoryPath({ ...input, typed })).toBe(path);
   });
 });
 

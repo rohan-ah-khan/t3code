@@ -247,6 +247,7 @@ import {
   buildPaletteRemoteSourceReadiness,
   errorMessage,
   getEnvironmentBrowsePlatform,
+  getNewDirectoryPath,
   remoteProjectInputPlaceholder,
   reduceCommandPaletteSearchState,
   type SearchOverlayMode,
@@ -265,6 +266,7 @@ import {
 } from "./CommandPaletteProjectItems";
 import {
   CommandPaletteSubmitButton,
+  NewDirectorySummary,
   NewProjectPublishHostPicker,
   NewProjectSummary,
   RemoteRepositorySummary,
@@ -348,6 +350,12 @@ function openIntentView(
 }
 
 const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
+const NEW_THREAD_NEW_DIRECTORY_VALUE = "new-thread-in:new-directory";
+// The picker rows that are not projects, so they take no jump number.
+const NEW_THREAD_UNNUMBERED_VALUES = new Set([
+  NEW_THREAD_NO_PROJECT_VALUE,
+  NEW_THREAD_NEW_DIRECTORY_VALUE,
+]);
 
 // A sync IPC read, so it runs once: switching frontends always reloads the window.
 let runningCustomFrontend: boolean | undefined;
@@ -695,6 +703,8 @@ function OpenCommandPaletteDialog(props: {
   const [newProjectPublishKind, setNewProjectPublishKind] =
     useState<SourceControlProviderKind | null>(null);
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
+  // Names a plain folder for a new thread; `addProjectEnvironmentId` holds its machine.
+  const [isNewDirectoryFlow, setIsNewDirectoryFlow] = useState(false);
   // State lags a render behind, so a repeated Enter could start a second create.
   const newProjectSubmittingRef = useRef(false);
   // "Add project" from a draft's project picker picks the new project for that draft.
@@ -944,7 +954,10 @@ function OpenCommandPaletteDialog(props: {
         )
       : "";
   const canBrowsePaths =
-    browseEnvironmentId !== null && !isRemoteProjectRepositoryStep && newProjectFlow === null;
+    browseEnvironmentId !== null &&
+    !isRemoteProjectRepositoryStep &&
+    newProjectFlow === null &&
+    !isNewDirectoryFlow;
   const browsePath = getFilesystemBrowsePath(query, browseEnvironmentPlatform, canBrowsePaths);
   const isBrowsing = browsePath.isBrowsing;
   const browseDirectoryPath = browsePath.directoryPath;
@@ -1152,8 +1165,6 @@ function OpenCommandPaletteDialog(props: {
           await handleNewThread(scopeProjectRef(project.environmentId, project.id));
         },
       });
-      if (scratchTargetEnvironmentId === null) return projectItems;
-
       const noProjectIndex = newThreadNoProjectIndex(
         projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
           isScratch: isScratchProject(
@@ -1164,17 +1175,37 @@ function OpenCommandPaletteDialog(props: {
           isPreferred,
         })),
       );
+      const noProjectItem: CommandPaletteActionItem | null =
+        scratchTargetEnvironmentId === null
+          ? null
+          : {
+              kind: "action",
+              value: NEW_THREAD_NO_PROJECT_VALUE,
+              searchTerms: ["no project", "without project", "none"],
+              title: gt`No project`,
+              icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+              shortcutCommand: "chat.newWithoutProject",
+              run: () => startScratchThread(scratchTargetEnvironmentId),
+            };
+      const newDirectoryItem: CommandPaletteActionItem | null =
+        defaultAddProjectEnvironmentId === null
+          ? null
+          : {
+              kind: "action",
+              value: NEW_THREAD_NEW_DIRECTORY_VALUE,
+              searchTerms: ["new directory", "new folder", "create", "mkdir", "path"],
+              title: gt`New directory…`,
+              description: gt`Create a folder without a Git repository`,
+              icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+              keepOpen: true,
+              run: async () => {
+                startNewDirectory(defaultAddProjectEnvironmentId);
+              },
+            };
       return [
         ...projectItems.slice(0, noProjectIndex),
-        {
-          kind: "action" as const,
-          value: NEW_THREAD_NO_PROJECT_VALUE,
-          searchTerms: ["no project", "without project", "none"],
-          title: gt`No project`,
-          icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-          shortcutCommand: "chat.newWithoutProject" as const,
-          run: () => startScratchThread(scratchTargetEnvironmentId),
-        },
+        ...(noProjectItem ? [noProjectItem] : []),
+        ...(newDirectoryItem ? [newDirectoryItem] : []),
         ...projectItems.slice(noProjectIndex),
       ];
     })(),
@@ -1184,7 +1215,7 @@ function OpenCommandPaletteDialog(props: {
   // Root search suggestions copy these numbers; the picker renumbers its shown rows below.
   const projectJumpItems = new Map(
     enumerateCommandPaletteItems(
-      openingOrderThreadItems.filter((item) => item.value !== NEW_THREAD_NO_PROJECT_VALUE),
+      openingOrderThreadItems.filter((item) => !NEW_THREAD_UNNUMBERED_VALUES.has(item.value)),
     ).map((item) => [item.value, item] as const),
   );
   const projectThreadItems = openingOrderThreadItems.map(
@@ -1235,7 +1266,8 @@ function OpenCommandPaletteDialog(props: {
     setIsRemoteProjectLookingUp(false);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
-    if (viewStack.length <= 1) {
+    setIsNewDirectoryFlow(false);
+    if (viewStack.length <= 1 || isNewDirectoryFlow) {
       setAddProjectEnvironmentId(null);
     } else if (newProjectFlow?.sourcesEnvironmentId) {
       setAddProjectEnvironmentId(newProjectFlow.sourcesEnvironmentId);
@@ -1344,6 +1376,16 @@ function OpenCommandPaletteDialog(props: {
     setNewProjectPublishKind(null);
     pushPaletteView({
       addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
+      groups: [],
+    });
+  };
+
+  const startNewDirectory = (environmentId: EnvironmentId): void => {
+    setAddProjectEnvironmentId(environmentId);
+    setAddProjectCloneFlow(null);
+    setIsNewDirectoryFlow(true);
+    pushPaletteView({
+      addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
       groups: [],
     });
   };
@@ -2256,7 +2298,11 @@ function OpenCommandPaletteDialog(props: {
                   value: NEW_THREAD_IN_GROUP,
                   label: gt`Projects`,
                   // Every project archived and no "No project" home leaves only adding one.
-                  items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
+                  items: projectThreadItems.some(
+                    (item) => item.value !== NEW_THREAD_NEW_DIRECTORY_VALUE,
+                  )
+                    ? projectThreadItems
+                    : [...projectThreadItems, addProjectAction],
                 },
               ]
             : currentView?.groups[0]?.value.startsWith(PORT_FORWARD_GROUP_PREFIX) && portForwardItem
@@ -2322,7 +2368,7 @@ function OpenCommandPaletteDialog(props: {
         group.items.filter(
           (item): item is CommandPaletteActionItem =>
             item.kind === "action" &&
-            item.value !== NEW_THREAD_NO_PROJECT_VALUE &&
+            !NEW_THREAD_UNNUMBERED_VALUES.has(item.value) &&
             item.value !== addProjectAction.value,
         ),
       ).map((item) => [item.value, item] as const),
@@ -2350,6 +2396,8 @@ function OpenCommandPaletteDialog(props: {
     readonly currentProjectCwd: string | null;
     /** A native or WSL picker returned this physical folder instead of typed text. */
     readonly pathSource?: "typed" | "picked";
+    /** Start a new thread even when the folder is already a project with threads. */
+    readonly alwaysNewThread?: boolean;
   };
   type AddProjectSubmission = {
     readonly isCurrentView: () => boolean;
@@ -2485,7 +2533,7 @@ function OpenCommandPaletteDialog(props: {
         existing.id,
         clientSettings.sidebarThreadSortOrder,
       );
-      if (latestThread && latestThread.settledOverride !== "settled") {
+      if (!input.alwaysNewThread && latestThread && latestThread.settledOverride !== "settled") {
         await navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(
@@ -2677,6 +2725,33 @@ function OpenCommandPaletteDialog(props: {
     setIsCreatingNewProject(false);
     if (created._tag === "Failure") throw squashAtomCommandFailure(created);
     if (created.value) closeProjectView();
+  }
+
+  const newDirectoryRoot = getAddProjectInitialQueryForEnvironment(browseEnvironmentId);
+  const newDirectoryPath = isNewDirectoryFlow
+    ? getNewDirectoryPath({
+        typed: query,
+        root: newDirectoryRoot,
+        homeDirectory: browseEnvironment?.serverConfig?.homeDirectory,
+        platform: browseEnvironmentPlatform,
+      })
+    : null;
+  const canSubmitNewDirectory =
+    newDirectoryPath !== null &&
+    canCreateProject &&
+    canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
+
+  async function submitNewDirectory(): Promise<void> {
+    if (browseEnvironmentId === null || newDirectoryPath === null || !canSubmitNewDirectory) {
+      return;
+    }
+    await handleAddProjectForEnvironment({
+      environmentId: browseEnvironmentId,
+      rawCwd: newDirectoryPath,
+      platform: browseEnvironmentPlatform,
+      currentProjectCwd: currentProjectCwdForBrowse,
+      alwaysNewThread: true,
+    });
   }
 
   function getDefaultCloneDestination(
@@ -3112,7 +3187,7 @@ function OpenCommandPaletteDialog(props: {
       ...newProjectOptionGroups,
       ...(newProjectExistingGroup ? [newProjectExistingGroup] : []),
     ];
-  } else if (addProjectCloneFlow?.step === "repository") {
+  } else if (isNewDirectoryFlow || addProjectCloneFlow?.step === "repository") {
     displayedGroups = [];
   } else if (addProjectCloneFlow?.step === "confirm") {
     displayedGroups = relativePathNeedsActiveProject ? [] : cloneDestinationBrowseGroups;
@@ -3128,8 +3203,10 @@ function OpenCommandPaletteDialog(props: {
       ? gt`Choose a workspace folder`
       : newProjectFlow !== null
         ? gt`Project name`
-        : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
-          getCommandPaletteInputPlaceholder(paletteMode, messages));
+        : isNewDirectoryFlow
+          ? gt`Folder name or path`
+          : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+            getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
   const handleSubmenuEscape = useStableCallback((): boolean => {
     if (!isSubmenu) return false;
@@ -3333,6 +3410,17 @@ function OpenCommandPaletteDialog(props: {
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       event.preventDefault();
       void submitNewProject();
+      return;
+    }
+
+    if (
+      isNewDirectoryFlow &&
+      event.key === "Enter" &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      void submitNewDirectory();
       return;
     }
 
@@ -3616,6 +3704,22 @@ function OpenCommandPaletteDialog(props: {
           void submitNewProject();
         }}
       />
+    ) : isNewDirectoryFlow ? (
+      <CommandPaletteSubmitButton
+        id={submitButtonId}
+        label={gt`Create`}
+        shortcutLabel="Enter"
+        ariaLabel={gt`Create (${{ shortcut: "Enter" }})`}
+        tooltip={
+          canCreateProject
+            ? gt`Create (${{ shortcut: "Enter" }})`
+            : gt`This connection cannot add projects.`
+        }
+        disabled={!canSubmitNewDirectory}
+        onSubmit={() => {
+          void submitNewDirectory();
+        }}
+      />
     ) : addProjectCloneFlow?.step === "repository" ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
@@ -3668,11 +3772,13 @@ function OpenCommandPaletteDialog(props: {
         : isPublishToggleHighlighted
           ? gt`Toggle`
           : gt`Select`
-      : addProjectCloneFlow?.step === "repository"
-        ? (remoteProjectButtonLabel ?? gt`Continue`)
-        : !canSubmitBrowsePath || hasHighlightedBrowseItem
-          ? gt`Select`
-          : undefined;
+      : isNewDirectoryFlow
+        ? gt`Create`
+        : addProjectCloneFlow?.step === "repository"
+          ? (remoteProjectButtonLabel ?? gt`Continue`)
+          : !canSubmitBrowsePath || hasHighlightedBrowseItem
+            ? gt`Select`
+            : undefined;
 
   const footerTrailing = canOpenProjectFromFileManager ? (
     <CommandFooterAction
@@ -3696,7 +3802,7 @@ function OpenCommandPaletteDialog(props: {
 
   return (
     <CommandPaletteContent
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
+      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : isNewDirectoryFlow ? "new-directory" : (addProjectCloneFlow?.step ?? "none")}`}
       aria-label={gt`Command palette`}
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
@@ -3706,7 +3812,9 @@ function OpenCommandPaletteDialog(props: {
         className:
           hasHighlightedNewProjectItem || workspaceFolder !== null
             ? "*:data-[slot=autocomplete-input]:pr-38!"
-            : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
+            : addProjectCloneFlow?.step === "repository" ||
+                newProjectFlow !== null ||
+                isNewDirectoryFlow
               ? "*:data-[slot=autocomplete-input]:pr-32!"
               : isBrowsing
                 ? browseInputEndPaddingClass({
@@ -3768,6 +3876,15 @@ function OpenCommandPaletteDialog(props: {
           environmentLabel={newProjectEnvironmentLabel}
         />
       ) : null}
+      {isNewDirectoryFlow ? (
+        <NewDirectorySummary
+          path={newDirectoryPath}
+          root={newDirectoryRoot}
+          environmentLabel={
+            addProjectEnvironmentOptions.length > 1 ? (browseEnvironment?.label ?? null) : null
+          }
+        />
+      ) : null}
       {addProjectCloneFlow?.step === "confirm" ? (
         <RemoteRepositorySummary
           source={addProjectCloneFlow.source}
@@ -3807,26 +3924,28 @@ function OpenCommandPaletteDialog(props: {
             highlightItem(value);
             markSearchInteracted();
           }}
-          {...(addProjectCloneFlow?.step === "repository"
-            ? {
-                emptyStateMessage:
-                  addProjectCloneFlow.source === "url"
-                    ? gt`Enter a Git clone URL and press Enter to continue.`
-                    : gt`Enter a repository path and press Enter to look it up.`,
-              }
-            : addProjectCloneFlow?.step === "confirm"
-              ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
-              : relativePathNeedsActiveProject
-                ? { emptyStateMessage: gt`Relative paths require an active project.` }
-                : willCreateProjectPath
-                  ? {
-                      emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
-                    }
-                  : isThreadSearchPending
-                    ? { emptyStateMessage: gt`Searching thread messages…` }
-                    : isThreadSearchFailed
-                      ? { emptyStateMessage: gt`Couldn't search thread messages.` }
-                      : {})}
+          {...(isNewDirectoryFlow
+            ? { emptyStateMessage: gt`Type a name, or a path such as ~/Desktop/my-folder.` }
+            : addProjectCloneFlow?.step === "repository"
+              ? {
+                  emptyStateMessage:
+                    addProjectCloneFlow.source === "url"
+                      ? gt`Enter a Git clone URL and press Enter to continue.`
+                      : gt`Enter a repository path and press Enter to look it up.`,
+                }
+              : addProjectCloneFlow?.step === "confirm"
+                ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
+                : relativePathNeedsActiveProject
+                  ? { emptyStateMessage: gt`Relative paths require an active project.` }
+                  : willCreateProjectPath
+                    ? {
+                        emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
+                      }
+                    : isThreadSearchPending
+                      ? { emptyStateMessage: gt`Searching thread messages…` }
+                      : isThreadSearchFailed
+                        ? { emptyStateMessage: gt`Couldn't search thread messages.` }
+                        : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>

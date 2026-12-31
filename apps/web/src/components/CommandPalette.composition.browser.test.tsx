@@ -2,13 +2,15 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
+import type { Thread } from "../types";
+import { makeThreadFixture } from "../test-fixtures";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";
@@ -29,6 +31,7 @@ const scopes = vi.hoisted(() => ({
   lookupRepository: vi.fn(),
   hasRemote: false,
   projects: [] as EnvironmentProject[],
+  threads: [] as Thread[],
   remoteProviders: [] as ServerProvider[],
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
@@ -48,6 +51,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.sourceControl = sourceControl;
   scopes.hasRemote = false;
   scopes.projects = [];
+  scopes.threads = [];
   scopes.remoteProviders = [];
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
@@ -158,7 +162,7 @@ vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => scopes.projects,
   usePaletteThreadShells: () => [],
-  readVisibleThreadShells: () => [],
+  readVisibleThreadShells: () => scopes.threads,
   useHiddenThreadKeys: () => new Set(),
   useAnyEnvironmentHiding: () => false,
   useEnvironmentThreadRefs: () => [],
@@ -350,4 +354,70 @@ it("starts a grouped project's thread on the checkout whose machine has a usable
 
   await vi.waitFor(() => expect(scopes.openDraft).toHaveBeenCalledOnce());
   expect(scopes.openDraft).toHaveBeenCalledWith(scopeProjectRef(usable.environmentId, usable.id));
+});
+
+it("creates a plain folder from the new-thread picker and starts a thread in it", async () => {
+  setup();
+  scopes.projects = [
+    {
+      id: ProjectId.make("demo"),
+      environmentId,
+      title: "demo",
+      workspaceRoot: "/workspace/demo",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-12-13T00:00:00.000Z",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "new-thread-in" }));
+  await page.getByText("New directory…", { exact: true }).click();
+  await page.getByRole("combobox").fill("my-new-dir");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(scopes.openDraft).toHaveBeenCalledOnce());
+  expect(scopes.createNewProject).not.toHaveBeenCalled();
+  expect(scopes.addProject).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      environmentId,
+      input: expect.objectContaining({
+        title: "my-new-dir",
+        workspaceRoot: "/workspace/my-new-dir",
+        createWorkspaceRootIfMissing: true,
+      }),
+    }),
+  );
+});
+
+it("starts a thread in the existing project when the new directory is already one", async () => {
+  setup();
+  const existing = {
+    id: ProjectId.make("demo"),
+    environmentId,
+    title: "demo",
+    workspaceRoot: "/workspace/demo",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-12-13T00:00:00.000Z",
+    updatedAt: "2026-12-13T00:00:00.000Z",
+  } satisfies EnvironmentProject;
+  scopes.projects = [existing];
+  // An open thread that adding the folder again would return to.
+  scopes.threads = [
+    makeThreadFixture({
+      id: ThreadId.make("open-thread"),
+      environmentId,
+      projectId: existing.id,
+    }),
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "new-thread-in" }));
+  await page.getByText("New directory…", { exact: true }).click();
+  await page.getByRole("combobox").fill("/workspace/demo");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() => expect(scopes.openDraft).toHaveBeenCalledOnce());
+  expect(scopes.openDraft).toHaveBeenCalledWith(scopeProjectRef(environmentId, existing.id));
+  expect(scopes.addProject).not.toHaveBeenCalled();
 });
